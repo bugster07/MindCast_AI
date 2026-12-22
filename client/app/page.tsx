@@ -14,10 +14,29 @@ import {
   FiZap,
   FiArrowRight,
   FiLoader,
+  FiPlay,
+  FiPause,
+  FiSquare,
+  FiSend,
 } from "react-icons/fi";
+
+import {
+  ingestText,
+  uploadDocument,
+  processYouTube,
+  generateSummary as fetchSummary,
+  generateKeyPoints as fetchKeyPoints,
+  askMindCast,
+  generateAudioScript as fetchAudioScript,
+} from "../lib/api";
 
 type InputMode = "text" | "video" | "file";
 type ResultTab = "summary" | "keypoints" | "audio" | "chat";
+
+type ChatMessage = {
+  role: "user" | "assistant";
+  content: string;
+};
 
 export default function Home() {
   const [mode, setMode] = useState<InputMode>("text");
@@ -26,71 +45,107 @@ export default function Home() {
   const [content, setContent] = useState("");
   const [file, setFile] = useState<File | null>(null);
 
+  const [documentId, setDocumentId] = useState("");
+
   const [result, setResult] = useState("");
   const [keyPoints, setKeyPoints] = useState("");
+  const [audioText, setAudioText] = useState("");
+
+  const [chatInput, setChatInput] = useState("");
+  const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [sources, setSources] = useState<any[]>([]);
 
   const [loading, setLoading] = useState(false);
   const [keyPointsLoading, setKeyPointsLoading] = useState(false);
+  const [audioLoading, setAudioLoading] = useState(false);
+  const [chatLoading, setChatLoading] = useState(false);
+
+  const [isPlaying, setIsPlaying] = useState(false);
+  const [isPaused, setIsPaused] = useState(false);
 
   const [error, setError] = useState("");
   const [keyPointsError, setKeyPointsError] = useState("");
+  const [audioError, setAudioError] = useState("");
+  const [chatError, setChatError] = useState("");
 
-  // Generate AI Summary
-  const generateSummary = async (e: FormEvent<HTMLFormElement>) => {
-    e.preventDefault();
-    setError("");
-
-    if (mode !== "text") {
-      setError(
-        mode === "video"
-          ? "Video processing is our next integration."
-          : "Document processing is our next integration."
-      );
-      return;
+  // Stop browser narration
+  const stopAudio = () => {
+    if (typeof window !== "undefined") {
+      window.speechSynthesis.cancel();
     }
 
-    if (!content.trim()) {
+    setIsPlaying(false);
+    setIsPaused(false);
+  };
+
+  // Ingest content and generate summary
+  const handleGenerate = async (e: FormEvent<HTMLFormElement>) => {
+    e.preventDefault();
+
+    setError("");
+
+    if (mode === "text" && !content.trim()) {
       setError("Please enter some content first.");
       return;
     }
 
+    if (mode === "video" && !content.trim()) {
+      setError("Please enter a YouTube URL.");
+      return;
+    }
+
+    if (mode === "file" && !file) {
+      setError("Please select a document first.");
+      return;
+    }
+
     setLoading(true);
+    stopAudio();
+
     setResult("");
     setKeyPoints("");
+    setAudioText("");
+    setMessages([]);
+    setSources([]);
     setKeyPointsError("");
+    setAudioError("");
+    setChatError("");
 
     try {
-      const response = await fetch(
-        "http://localhost:5000/api/ai/test",
-        {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-          },
-          body: JSON.stringify({
-            prompt: `Create a clear and detailed learning summary of the following content.
+      let ingestionData: any;
 
-Include:
-1. A simple explanation.
-2. Important concepts.
-3. Key takeaways.
-
-Use clear headings and simple language.
-
-Content:
-${content}`,
-          }),
-        }
-      );
-
-      const data = await response.json();
-
-      if (!response.ok) {
-        throw new Error(data.message || "Failed to generate summary.");
+      // Text ingestion
+      if (mode === "text") {
+        ingestionData = await ingestText(content);
       }
 
-      setResult(data.reply || "No response received.");
+      // YouTube ingestion
+      else if (mode === "video") {
+        ingestionData = await processYouTube(content.trim());
+      }
+
+      // File ingestion
+      else {
+        ingestionData = await uploadDocument(file!);
+      }
+
+      const newDocumentId = ingestionData.documentId;
+
+      if (!newDocumentId) {
+        throw new Error("Document ID was not received.");
+      }
+
+      setDocumentId(newDocumentId);
+
+      // Generate summary using RAG
+      const summaryData = await fetchSummary(newDocumentId);
+
+      setResult(
+        summaryData.summary || "No summary received."
+      );
+
       setActiveTab("summary");
+
     } catch (err) {
       setError(
         err instanceof Error
@@ -102,10 +157,10 @@ ${content}`,
     }
   };
 
-  // Generate Key Points
-  const generateKeyPoints = async () => {
-    if (!content.trim()) {
-      setKeyPointsError("Please enter content first.");
+  // Generate key points
+  const handleKeyPoints = async () => {
+    if (!documentId) {
+      setKeyPointsError("Please process your content first.");
       return;
     }
 
@@ -114,36 +169,145 @@ ${content}`,
     setKeyPoints("");
 
     try {
-      const response = await fetch(
-        "http://localhost:5000/api/ai/key-points",
-        {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-          },
-          body: JSON.stringify({
-            content,
-          }),
-        }
+      const data = await fetchKeyPoints(documentId);
+
+      setKeyPoints(
+        data.keyPoints || "No key points received."
       );
-
-      const data = await response.json();
-
-      if (!response.ok) {
-        throw new Error(
-          data.message || "Failed to generate key points."
-        );
-      }
-
-      setKeyPoints(data.reply || "No key points received.");
     } catch (err) {
       setKeyPointsError(
         err instanceof Error
           ? err.message
-          : "Something went wrong."
+          : "Unable to generate key points."
       );
     } finally {
       setKeyPointsLoading(false);
+    }
+  };
+
+  // Generate audio narration
+  const handleAudio = async () => {
+    if (!documentId) {
+      setAudioError("Please process your content first.");
+      return;
+    }
+
+    setAudioLoading(true);
+    setAudioError("");
+
+    try {
+      const data = await fetchAudioScript(documentId);
+
+      setAudioText(data.narrationText || "");
+
+      if (!data.narrationText) {
+        throw new Error("No narration text received.");
+      }
+    } catch (err) {
+      setAudioError(
+        err instanceof Error
+          ? err.message
+          : "Audio generation failed."
+      );
+    } finally {
+      setAudioLoading(false);
+    }
+  };
+
+  // Play narration
+  const playAudio = () => {
+    if (!audioText || !("speechSynthesis" in window)) {
+      setAudioError("Browser speech synthesis is not supported.");
+      return;
+    }
+
+    if (isPaused) {
+      window.speechSynthesis.resume();
+      setIsPaused(false);
+      setIsPlaying(true);
+      return;
+    }
+
+    window.speechSynthesis.cancel();
+
+    const utterance = new SpeechSynthesisUtterance(audioText);
+
+    utterance.rate = 1;
+    utterance.pitch = 1;
+
+    utterance.onstart = () => {
+      setIsPlaying(true);
+      setIsPaused(false);
+    };
+
+    utterance.onend = () => {
+      setIsPlaying(false);
+      setIsPaused(false);
+    };
+
+    utterance.onerror = () => {
+      setIsPlaying(false);
+      setIsPaused(false);
+      setAudioError("Unable to play narration.");
+    };
+
+    window.speechSynthesis.speak(utterance);
+  };
+
+  const pauseAudio = () => {
+    window.speechSynthesis.pause();
+    setIsPaused(true);
+    setIsPlaying(false);
+  };
+
+  // Ask MindCast
+  const handleChat = async (e: FormEvent<HTMLFormElement>) => {
+    e.preventDefault();
+
+    if (!chatInput.trim()) return;
+
+    if (!documentId) {
+      setChatError("Please process your content first.");
+      return;
+    }
+
+    const question = chatInput.trim();
+
+    const updatedMessages: ChatMessage[] = [
+      ...messages,
+      { role: "user", content: question },
+    ];
+
+    setMessages(updatedMessages);
+    setChatInput("");
+    setChatLoading(true);
+    setChatError("");
+
+    try {
+      const data = await askMindCast(
+        documentId,
+        question,
+        messages
+      );
+
+      setMessages([
+        ...updatedMessages,
+        {
+          role: "assistant",
+          content: data.answer || "No answer received.",
+        },
+      ]);
+
+      setSources(data.sources || []);
+
+    } catch (err) {
+      setChatError(
+        err instanceof Error
+          ? err.message
+          : "Unable to get an answer."
+      );
+    } finally {
+      setChatLoading(false);
     }
   };
 
@@ -208,6 +372,7 @@ ${content}`,
               <p className="text-sm font-medium text-violet-600">
                 YOUR INPUT
               </p>
+
               <h2 className="mt-1 text-xl font-bold">
                 What are we learning today?
               </h2>
@@ -268,7 +433,7 @@ ${content}`,
           </div>
 
           {/* Input Form */}
-          <form onSubmit={generateSummary}>
+          <form onSubmit={handleGenerate}>
 
             {mode === "text" && (
               <textarea
@@ -334,7 +499,9 @@ ${content}`,
               {loading ? (
                 <>
                   <FiLoader className="animate-spin" />
-                  Generating...
+                  {mode === "video"
+                    ? "Processing Video..."
+                    : "Generating..."}
                 </>
               ) : (
                 <>
@@ -355,6 +522,7 @@ ${content}`,
               <p className="text-sm font-medium text-violet-600">
                 YOUR RESULTS
               </p>
+
               <h2 className="mt-1 text-xl font-bold">
                 Learning Space
               </h2>
@@ -425,8 +593,8 @@ ${content}`,
 
                   <button
                     type="button"
-                    onClick={generateKeyPoints}
-                    disabled={keyPointsLoading || !content.trim()}
+                    onClick={handleKeyPoints}
+                    disabled={keyPointsLoading || !documentId}
                     className="rounded-xl bg-violet-600 px-3 py-2 text-xs font-semibold text-white transition hover:bg-violet-700 disabled:cursor-not-allowed disabled:opacity-50"
                   >
                     {keyPointsLoading
@@ -463,28 +631,156 @@ ${content}`,
                   )}
               </div>
 
+            ) : activeTab === "audio" ? (
+
+              <div className="rounded-2xl bg-violet-50/70 p-5">
+                <div className="mb-4 flex items-center gap-3">
+                  <div className="rounded-xl bg-white p-3 text-violet-600">
+                    <FiHeadphones size={24} />
+                  </div>
+
+                  <div>
+                    <h3 className="font-bold">
+                      Audio Learning
+                    </h3>
+                    <p className="text-xs text-slate-500">
+                      Listen to your AI-generated lesson
+                    </p>
+                  </div>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={handleAudio}
+                  disabled={audioLoading || !documentId}
+                  className="mb-4 w-full rounded-xl bg-violet-600 py-3 text-sm font-semibold text-white disabled:opacity-50"
+                >
+                  {audioLoading ? (
+                    <span className="flex items-center justify-center gap-2">
+                      <FiLoader className="animate-spin" />
+                      Generating narration...
+                    </span>
+                  ) : "Generate Audio Lesson"}
+                </button>
+
+                {audioError && (
+                  <p className="mb-3 rounded-xl bg-red-50 p-3 text-sm text-red-600">
+                    {audioError}
+                  </p>
+                )}
+
+                {audioText && (
+                  <>
+                    <div className="mb-4 flex flex-wrap gap-2">
+                      <button
+                        type="button"
+                        onClick={playAudio}
+                        className="flex items-center gap-2 rounded-xl bg-violet-600 px-4 py-2 text-sm font-semibold text-white"
+                      >
+                        <FiPlay />
+                        {isPaused ? "Resume" : "Play"}
+                      </button>
+
+                      {isPlaying && (
+                        <button
+                          type="button"
+                          onClick={pauseAudio}
+                          className="flex items-center gap-2 rounded-xl bg-white px-4 py-2 text-sm font-semibold text-violet-700"
+                        >
+                          <FiPause />
+                          Pause
+                        </button>
+                      )}
+
+                      <button
+                        type="button"
+                        onClick={stopAudio}
+                        className="flex items-center gap-2 rounded-xl bg-white px-4 py-2 text-sm font-semibold text-slate-700"
+                      >
+                        <FiSquare />
+                        Stop
+                      </button>
+                    </div>
+
+                    <div className="max-h-64 overflow-y-auto rounded-xl bg-white/80 p-4">
+                      <p className="whitespace-pre-wrap text-sm leading-7 text-slate-700">
+                        {audioText}
+                      </p>
+                    </div>
+                  </>
+                )}
+              </div>
+
             ) : (
 
-              <div className="flex min-h-64 flex-col items-center justify-center text-center">
-                <div className="mb-4 rounded-2xl bg-violet-100 p-4 text-violet-600">
-                  {activeTab === "audio" ? (
-                    <FiHeadphones size={28} />
-                  ) : (
-                    <FiMessageCircle size={28} />
+              <div className="flex h-full flex-col rounded-2xl bg-violet-50/70 p-4">
+
+                <div className="mb-4 flex items-center gap-2">
+                  <FiMessageCircle className="text-violet-600" />
+                  <h3 className="font-bold text-slate-800">
+                    Ask MindCast
+                  </h3>
+                </div>
+
+                <div className="min-h-40 flex-1 space-y-3 overflow-y-auto">
+                  {messages.length === 0 && (
+                    <p className="py-8 text-center text-sm text-slate-500">
+                      Ask anything about your uploaded learning material.
+                    </p>
+                  )}
+
+                  {messages.map((message, index) => (
+                    <div
+                      key={index}
+                      className={`max-w-[90%] rounded-xl p-3 text-sm leading-6 ${
+                        message.role === "user"
+                          ? "ml-auto bg-violet-600 text-white"
+                          : "bg-white text-slate-700"
+                      }`}
+                    >
+                      {message.content}
+                    </div>
+                  ))}
+
+                  {chatLoading && (
+                    <p className="flex items-center gap-2 text-sm text-violet-600">
+                      <FiLoader className="animate-spin" />
+                      MindCast is thinking...
+                    </p>
                   )}
                 </div>
 
-                <h3 className="font-bold">
-                  {activeTab === "audio"
-                    ? "Audio Learning"
-                    : "Ask MindCast"}
-                </h3>
+                {chatError && (
+                  <p className="my-2 rounded-xl bg-red-50 p-3 text-sm text-red-600">
+                    {chatError}
+                  </p>
+                )}
 
-                <p className="mt-2 max-w-xs text-sm leading-6 text-slate-500">
-                  {activeTab === "audio"
-                    ? "Audio generation will be connected next."
-                    : "Content-based AI chat will be connected next."}
-                </p>
+                <form
+                  onSubmit={handleChat}
+                  className="mt-4 flex gap-2"
+                >
+                  <input
+                    value={chatInput}
+                    onChange={(e) => setChatInput(e.target.value)}
+                    placeholder="Ask a question..."
+                    className="min-w-0 flex-1 rounded-xl border border-violet-100 bg-white px-4 py-3 text-sm outline-none focus:border-violet-400"
+                  />
+
+                  <button
+                    type="submit"
+                    disabled={chatLoading || !chatInput.trim()}
+                    className="rounded-xl bg-violet-600 px-4 text-white disabled:opacity-50"
+                  >
+                    <FiSend />
+                  </button>
+                </form>
+
+                {sources.length > 0 && (
+                  <p className="mt-2 text-xs text-slate-500">
+                    Answer generated using {sources.length} document sources.
+                  </p>
+                )}
               </div>
             )}
           </div>
@@ -535,6 +831,7 @@ ${content}`,
             </div>
 
             <h3 className="font-bold">{item.title}</h3>
+
             <p className="mt-1 text-xs text-slate-500">
               {item.desc}
             </p>
